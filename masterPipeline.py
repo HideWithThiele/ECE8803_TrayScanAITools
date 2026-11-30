@@ -54,8 +54,8 @@ OPTUNA_TRIALS = 20
 # ==============================================================================
 # EXPERIMENT CONFIGURATION (Keep small for local smoke tests; scale up on Colab)
 # ==============================================================================
-NUM_LOTS_PER_CELL = 12             # Lots per (Difficulty, Camera Quality) cell
-TRAYS_PER_LOT = 20                 # Sequential trays per lot
+NUM_LOTS_PER_CELL = 30             # Lots per (Difficulty, Camera Quality) cell
+TRAYS_PER_LOT = 36                 # Sequential trays per lot
 DIFFICULTIES = [DifficultyLevel.HARD]   # EASY, MEDIUM, HARD
 CAMERA_QUALITIES = [0.9, 0.6, 0.3]
 MODELS_TO_RUN = ["mlp_baseline", "gru", "transformer_gru_ae"]
