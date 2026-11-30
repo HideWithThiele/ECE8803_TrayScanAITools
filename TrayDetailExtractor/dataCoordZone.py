@@ -5,7 +5,7 @@ from typing import List, Optional, Tuple
 import cv2
 import numpy as np
 
-from schemas import ItemizedDefect, TrayZone
+from TrayDetailExtractor.schemas import ItemizedDefect, TrayZone
 from TrayGenerator.schemas import TrayLimits
 
 

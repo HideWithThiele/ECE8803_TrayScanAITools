@@ -5,11 +5,11 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .schemas import PlotStyleConfig, ReportBundle, SweepCellResult
-from .confusionMatrix import Stage1ConfusionPlotter
-from .temporalPlotter import Stage2TemporalPlotter
-from .curverPlotter import Stage3CurvePlotter
-from .sweepReport import Stage4SweepReporter
+from pipelineReport.schemas import PlotStyleConfig, ReportBundle, SweepCellResult
+from pipelineReport.confusionMatrix import Stage1ConfusionPlotter
+from pipelineReport.temporalPlotter import Stage2TemporalPlotter
+from pipelineReport.curverPlotter import Stage3CurvePlotter
+from pipelineReport.sweepReport import Stage4SweepReporter
 
 
 class ReportingPipeline:

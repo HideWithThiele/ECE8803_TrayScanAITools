@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 from sklearn.metrics import average_precision_score, confusion_matrix
 
-from .schemas import DispositionClass, EvaluationReport, LotRecord
+from AnomalyDecision.schemas import DispositionClass, EvaluationReport, LotRecord
 
 
 class Stage4Evaluator:

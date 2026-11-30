@@ -5,7 +5,7 @@ from typing import List, Optional
 
 import numpy as np
 
-from schemas import (
+from .schemas import (
     DefectOrigin,
     DefectProfile,
     DefectRecord,

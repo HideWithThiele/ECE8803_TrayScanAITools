@@ -6,12 +6,14 @@ from typing import List, Optional
 import cv2
 import numpy as np
 
-from schemas import ItemizedDefect, TrayInspectionResult
-from dataTrayExtract import Stage1Registrar
-from dataExtractCore import Stage2Detector
-from dataDefectCCA import Stage3Segmenter
-from dataCoordZone import Stage4FeatureExtractor
-from TrayGenerator.schemas import TrayLimits
+
+from TrayDetailExtractor.schemas import ItemizedDefect, TrayInspectionResult
+from TrayDetailExtractor.dataTrayExtract import Stage1Registrar
+from TrayDetailExtractor.dataExtractCore import Stage2Detector
+from TrayDetailExtractor.dataDefectCCA import Stage3Segmenter
+from TrayDetailExtractor.dataCoordZone import Stage4FeatureExtractor
+from TrayGenerator.schemas import TrayLimits, DifficultyLevel
+from TrayGenerator.pipeline import TrayGeneratorPipeline
 
 
 class DefectSeparationEngine:
@@ -112,24 +114,62 @@ class DefectSeparationEngine:
 
 
 if __name__ == "__main__":
-    # Adjust path if DefectEngine/ is a sibling folder of TrayGenerator/
-    out_dir = Path(__file__).resolve().parent.parent / "TrayGenerator" / "output"
-    img_gold = cv2.imread(str(out_dir / "tray_golden.png"), cv2.IMREAD_GRAYSCALE)
-    img_in = cv2.imread(str(out_dir / "tray_0001_incoming.png"), cv2.IMREAD_GRAYSCALE)
-    img_out = cv2.imread(str(out_dir / "tray_0001_outgoing.png"), cv2.IMREAD_GRAYSCALE)
+    GEN_RUN_MODE = "PARTIAL"  # "FULL" = save PNGs to disk + extract features | "PARTIAL" = RAM-only (no PNGs saved)
+    NUM_TRAYS = 5          # Set to 1 for quick single-tray debugging
+    VERBOSE_FIRST_N = 5     # Print detailed itemized defects for the first N trays
 
-    if img_in is None or img_out is None:
-        print(f"Generate tray images first in {out_dir}")
-    else:
-        engine = DefectSeparationEngine(TrayLimits())
-        result = engine.analyze_pair("TRAY_0001", img_in, img_out, golden_img=img_gold)
-        print("Tray Summary Features (for RNN/GRU):")
-        for k, v in result.to_tray_feature_vector().items():
-            print(f"  {k}: {v:.3f}")
-        print(f"\nItemized Defects Found: {len(result.defects)}")
-        for d in result.defects[:10]:
-            print(
-                f"  [{d.estimated_origin}] {d.zone.value} site=({d.row},{d.col}) "
-                f"area={d.area_px} ecc={d.eccentricity:.2f} maxI={d.max_intensity:.0f} "
-                f"contrast={d.local_contrast:+.1f} grad={d.edge_gradient_mean:.1f}"
-            )
+    limits = TrayLimits()
+    gen = TrayGeneratorPipeline(limits)
+    engine = DefectSeparationEngine(limits)
+
+    out_dir = Path(__file__).resolve().parent.parent / "TrayGenerator" / "output" / "1"
+    if GEN_RUN_MODE == "FULL":
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+    _, img_golden = gen.generate_golden()
+    if GEN_RUN_MODE == "FULL":
+        cv2.imwrite(str(out_dir / "tray_golden.png"), img_golden)
+
+    dataset_rows = []
+
+    for i in range(NUM_TRAYS):
+        tray_id = f"TRAY_{i + 1:04d}"
+        inc, out, img_in, img_out = gen.generate_pair(
+            tray_id=tray_id,
+            difficulty=DifficultyLevel.HARD,
+            camera_quality=0.6,
+            seed=i,
+        )
+
+        # Only write PNGs to disk in FULL mode; PARTIAL keeps them in RAM and discards after extraction
+        if GEN_RUN_MODE == "FULL":
+            cv2.imwrite(str(out_dir / f"{tray_id.lower()}_incoming.png"), img_in)
+            cv2.imwrite(str(out_dir / f"{tray_id.lower()}_outgoing.png"), img_out)
+
+        # Extract 13-feature vector + itemized defects directly from RAM
+        result = engine.analyze_pair(tray_id, img_in, img_out, golden_img=img_golden)
+
+        row: dict[str, float | str] = {
+            **result.to_tray_feature_vector(),
+            "tray_id": tray_id,
+            "gt_incoming_defects": float(len(inc.defects)),
+            "gt_process_defects": float(
+                sum(1 for d in out.defects if d.origin.value == "process_induced")
+            ),
+        }
+        dataset_rows.append(row)
+
+        if i < VERBOSE_FIRST_N:
+            print(f"\n--- {tray_id} ({GEN_RUN_MODE} mode) ---")
+            print("Tray Summary Features (for RNN/GRU):")
+            for k, v in result.to_tray_feature_vector().items():
+                print(f"  {k}: {v:.3f}")
+            print(f"Itemized Defects Found: {len(result.defects)}")
+            for d in result.defects[:10]:
+                print(
+                    f"  [{d.estimated_origin}] {d.zone.value} site=({d.row},{d.col}) "
+                    f"area={d.area_px} ecc={d.eccentricity:.2f} maxI={d.max_intensity:.0f} "
+                    f"contrast={d.local_contrast:+.1f} grad={d.edge_gradient_mean:.1f}"
+                )
+
+    print(f"\nCompleted {len(dataset_rows)} trays in {GEN_RUN_MODE} mode.")

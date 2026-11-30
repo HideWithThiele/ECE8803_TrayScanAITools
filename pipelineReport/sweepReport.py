@@ -8,7 +8,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from .schemas import PlotStyleConfig, SweepCellResult
+from pipelineReport.schemas import PlotStyleConfig, SweepCellResult
 
 
 class Stage4SweepReporter:

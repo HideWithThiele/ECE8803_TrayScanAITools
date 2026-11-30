@@ -8,8 +8,8 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
-from .schemas import LotRecord, ModelConfig, TrainConfig
-from .rnnDataset import IGNORE_INDEX
+from AnomalyDecision.schemas import LotRecord, ModelConfig, TrainConfig
+from AnomalyDecision.rnnDataset import IGNORE_INDEX
 
 
 class Stage3Trainer:

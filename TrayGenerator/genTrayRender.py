@@ -5,7 +5,7 @@ from typing import Optional
 import cv2
 import numpy as np
 
-from schemas import (
+from TrayGenerator.schemas import (
     CameraDegradationConfig,
     DefectRecord,
     DefectType,

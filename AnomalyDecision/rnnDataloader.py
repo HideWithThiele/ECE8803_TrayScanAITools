@@ -5,7 +5,7 @@ from typing import Optional, Tuple
 import torch
 import torch.nn as nn
 
-from .schemas import ModelConfig
+from AnomalyDecision.schemas import ModelConfig
 
 
 class SupervisedGRU(nn.Module):

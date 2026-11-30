@@ -6,10 +6,10 @@ from typing import Optional, Tuple
 import cv2
 import numpy as np
 
-from schemas import CameraDegradationConfig, DifficultyLevel, TrayLimits, TrayState
-from genTrayInitState import Stage1StateGenerator
-from genTrayRender import Stage2TrayRenderer
-from genTrayDefects import Stage3CameraDegrader
+from TrayGenerator.schemas import CameraDegradationConfig, DifficultyLevel, TrayLimits, TrayState
+from TrayGenerator.genTrayInitState import Stage1StateGenerator
+from TrayGenerator.genTrayRender import Stage2TrayRenderer
+from TrayGenerator.genTrayDefects import Stage3CameraDegrader
 
 
 class TrayGeneratorPipeline:

@@ -8,7 +8,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from .schemas import PlotStyleConfig
+from pipelineReport.schemas import PlotStyleConfig
 
 
 class Stage2TemporalPlotter:

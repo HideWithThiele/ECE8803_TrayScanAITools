@@ -7,7 +7,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from .schemas import CLASS_LABELS, PlotStyleConfig
+from pipelineReport.schemas import CLASS_LABELS, PlotStyleConfig
 
 
 class Stage1ConfusionPlotter:

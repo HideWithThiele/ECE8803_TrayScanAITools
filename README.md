@@ -52,11 +52,10 @@ The generated images are written to `TrayGenerator/output/`:
 - `tray_0001_incoming.png`
 - `tray_0001_outgoing.png`
 
-Run the image-analysis demo against those images. The repository root must be on `PYTHONPATH` so the extractor can import the sibling `TrayGenerator` package:
+Run the image-analysis demo against those images from the repository root:
 
 ```powershell
-$env:PYTHONPATH = (Get-Location).Path
-python .\TrayDetailExtractor\pipeline.py
+python -m TrayDetailExtractor.pipeline
 ```
 
 The extractor prints the aggregated tray features and a short list of itemized defects. `DefectSeparationEngine.analyze_pair(...)` can also be used from Python with incoming and outgoing NumPy images and an optional golden reference image.

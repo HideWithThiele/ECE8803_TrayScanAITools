@@ -3,7 +3,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from schemas import CameraDegradationConfig, TrayState
+from TrayGenerator.schemas import CameraDegradationConfig, TrayState
 
 
 class Stage3CameraDegrader:

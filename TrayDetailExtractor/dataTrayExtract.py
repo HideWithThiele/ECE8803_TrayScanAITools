@@ -5,7 +5,7 @@ from typing import List, Tuple
 import cv2
 import numpy as np
 
-from schemas import RegistrationResult
+from TrayDetailExtractor.schemas import RegistrationResult
 from TrayGenerator.schemas import TrayLimits
 
 

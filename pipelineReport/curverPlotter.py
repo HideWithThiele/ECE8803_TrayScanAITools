@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from sklearn.metrics import average_precision_score, precision_recall_curve
 
-from .schemas import PlotStyleConfig
+from pipelineReport.schemas import PlotStyleConfig
 
 
 class Stage3CurvePlotter:
