@@ -1,2 +1,14 @@
+# Core Vision & Numerics (Modules 1 & 2)
 numpy>=1.26.0
-opencv-python>=4.9.0
+opencv-python>=4.10.0
+
+# Deep Learning & Metrics (Module 3)
+torch>=2.5.0
+scikit-learn>=1.5.0
+
+# Colab Sweep, Storage, Tuning & Plotting
+pandas>=2.2.0
+pyarrow>=17.0.0
+matplotlib>=3.9.0
+optuna>=4.0.0
+tqdm>=4.66.0
