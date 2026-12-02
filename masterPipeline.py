@@ -9,7 +9,7 @@ import pickle
 from pathlib import Path
 from dataclasses import asdict
 from typing import Dict, List, Optional, Tuple
-
+from datetime import datetime
 import cv2
 import numpy as np
 import pandas as pd
@@ -52,18 +52,18 @@ GEN_RUN_MODE = "PARTIAL"           # "FULL" or "PARTIAL"
 
 # Multi-core CPU parallelism for Modules 1 & 2
 # Set to None to auto-use all CPU cores, or 1 to run sequentially for debugging
-NUM_WORKERS: Optional[int] = None
+NUM_WORKERS: Optional[int] = max(1, (os.cpu_count() or 2) - 2)  # Uses 10 of 12 cores
 
 # TBD
 RUN_OPTUNA_TUNING = True
 OPTUNA_TRIALS = 20
-
+currentTime = datetime.now().strftime("%Y%m%d_%H%M%S")
 # ==============================================================================
 # EXPERIMENT CONFIGURATION (Keep small for local smoke tests; scale up on Colab)
 # ==============================================================================
-NUM_LOTS_PER_CELL = 30             # Lots per (Difficulty, Camera Quality) cell
-TRAYS_PER_LOT = 36                 # Sequential trays per lot
-DIFFICULTIES = [DifficultyLevel.HARD]   # EASY, MEDIUM, HARD
+NUM_LOTS_PER_CELL = 60             # Lots per (Difficulty, Camera Quality) cell
+TRAYS_PER_LOT = 25                 # Sequential trays per lot
+DIFFICULTIES = [DifficultyLevel.EASY, DifficultyLevel.MEDIUM, DifficultyLevel.HARD]   # EASY, MEDIUM, HARD
 CAMERA_QUALITIES = [0.9, 0.6, 0.3]
 MODELS_TO_RUN = ["mlp_baseline", "gru", "transformer_gru_ae"]
 
@@ -74,7 +74,7 @@ HARMFUL_THRESHOLD = 0.50
 
 # Paths (all artifacts live under ./run_outputs/)
 ROOT_DIR = Path(__file__).resolve().parent
-OUTPUT_DIR = ROOT_DIR / "run_outputs"
+OUTPUT_DIR = ROOT_DIR / f"run_outputs_{currentTime}"
 IMAGES_DIR = OUTPUT_DIR / "images"
 REPORTS_DIR = OUTPUT_DIR / "reports"
 MANIFEST_PATH = IMAGES_DIR / "manifests.json"

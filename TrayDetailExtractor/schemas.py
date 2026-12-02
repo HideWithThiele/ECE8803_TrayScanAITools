@@ -23,6 +23,7 @@ class RegistrationResult:
     outgoing_fiducials_px: Tuple[Tuple[float, float], ...]
     macro_warpage_px: Tuple[Tuple[float, float], ...]
     mean_warpage_mag: float
+    reg_confidence: float = 1.0
 
 
 @dataclass
@@ -51,6 +52,7 @@ class ItemizedDefect:
     diff_score: float
     incoming_score: float
     macro_warpage_at_xy: float
+    signed_diff_score: float = 0.0
 
 
 @dataclass
@@ -61,6 +63,7 @@ class TrayInspectionResult:
     missing_die_count: int
     shifted_die_sites: List[Tuple[int, int, float, float]]
     defects: List[ItemizedDefect] = field(default_factory=list)
+    reg_confidence: float = 1.0
 
     def to_tray_feature_vector(self) -> Dict[str, float]:
         """Aggregates itemized defects into a fixed-length vector for the RNN/GRU."""
@@ -71,6 +74,7 @@ class TrayInspectionResult:
             d for d in proc
             if d.zone in (TrayZone.ACTIVE_DIE, TrayZone.DIE_EDGE_BOND_PAD)
         ]
+        bond_pad_proc = [d for d in proc if d.zone == TrayZone.DIE_EDGE_BOND_PAD]
         street_proc = [d for d in proc if d.zone == TrayZone.MEDIA_STREET]
 
         return {
@@ -97,6 +101,32 @@ class TrayInspectionResult:
             "process_active_mean_gradient": (
                 float(np.mean([d.edge_gradient_mean for d in active_proc])) if active_proc else 0.0
             ),
+            "process_active_max_signed_diff": float(
+                max((d.signed_diff_score for d in active_proc), default=0.0)
+                if any(d.signed_diff_score > 0 for d in active_proc) else 0.0
+            ),
+            "process_active_min_signed_diff": float(
+                min((d.signed_diff_score for d in active_proc), default=0.0)
+                if any(d.signed_diff_score < 0 for d in active_proc) else 0.0
+            ),
+            "reg_confidence": self.reg_confidence,
+            "process_active_min_intensity": float(
+                min((d.min_intensity for d in active_proc), default=255.0)
+            ),
+            "process_active_min_contrast": float(
+                min((d.local_contrast for d in active_proc if d.local_contrast < 0), default=0.0)
+            ),
+            "process_active_max_pos_contrast": float(
+                max((d.local_contrast for d in active_proc if d.local_contrast > 0), default=0.0)
+            ),
+            "process_active_min_solidity": float(
+                min((d.solidity for d in active_proc), default=1.0)
+            ),
+            "process_active_max_aspect_ratio": float(
+                max((d.aspect_ratio for d in active_proc), default=1.0)
+            ),
+            "process_bond_pad_count": float(len(bond_pad_proc)),
+            "process_street_total_area": float(sum(d.area_px for d in street_proc)),
         }
 
     def to_dict(self) -> Dict:

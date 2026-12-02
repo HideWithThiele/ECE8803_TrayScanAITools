@@ -14,14 +14,14 @@ class Stage1Registrar:
 
     def __init__(self, limits: TrayLimits) -> None:
         self.limits = limits
-        self._fid_template = self._build_fiducial_template()
+        self._fid_templates = self._build_fiducial_templates()
 
     def run(self, incoming: np.ndarray, outgoing: np.ndarray) -> RegistrationResult:
         lim = self.limits
         nom_corners = self._nominal_fiducial_centers()
 
-        inc_pts = self._detect_fiducials(incoming, nom_corners)
-        out_pts = self._detect_fiducials(outgoing, nom_corners)
+        inc_pts, inc_conf = self._detect_fiducials(incoming, nom_corners)
+        out_pts, out_conf = self._detect_fiducials(outgoing, nom_corners)
 
         dst = np.array(nom_corners, dtype=np.float32)
         H_inc = cv2.getPerspectiveTransform(np.array(inc_pts, dtype=np.float32), dst)
@@ -47,6 +47,7 @@ class Stage1Registrar:
             outgoing_fiducials_px=out_pts,
             macro_warpage_px=warpage,
             mean_warpage_mag=mean_mag,
+            reg_confidence=min(inc_conf, out_conf),
         )
 
     def _nominal_fiducial_centers(self) -> Tuple[Tuple[float, float], ...]:
@@ -61,34 +62,62 @@ class Stage1Registrar:
             (x1 - half, y1 - half),  # BR
         )
 
-    def _build_fiducial_template(self) -> np.ndarray:
+    def _build_fiducial_templates(self) -> Tuple[np.ndarray, ...]:
+        """Per-corner templates: the fiducial sits flush in the tray corner, so the dark frame borders two sides."""
         f = self.limits.fiducial_size_px
-        pad = 6
-        tmpl = np.full((f + 2 * pad, f + 2 * pad), 220.0, dtype=np.float32)
-        cv2.rectangle(tmpl, (pad, pad), (pad + f - 1, pad + f - 1), 140.0, -1)
-        cv2.rectangle(tmpl, (pad, pad), (pad + f - 1, pad + f - 1), 60.0, 1)
-        return tmpl
+        pad = 10
+        size = f + 2 * pad
+        templates: List[np.ndarray] = []
+        for left_frame, top_frame in ((True, True), (False, True), (True, False), (False, False)):
+            tmpl = np.full((size, size), 190.0, dtype=np.float32)
+            if left_frame:
+                tmpl[:, :pad] = 34.0
+            else:
+                tmpl[:, pad + f :] = 34.0
+            if top_frame:
+                tmpl[:pad, :] = 34.0
+            else:
+                tmpl[pad + f :, :] = 34.0
+            cv2.rectangle(tmpl, (pad, pad), (pad + f, pad + f), 140.0, -1)
+            cv2.rectangle(tmpl, (pad, pad), (pad + f, pad + f), 60.0, 1)
+            templates.append(tmpl)
+        return tuple(templates)
 
     def _detect_fiducials(
         self, img: np.ndarray, nom_corners: Tuple[Tuple[float, float], ...]
-    ) -> Tuple[Tuple[float, float], ...]:
+    ) -> Tuple[Tuple[Tuple[float, float], ...], float]:
         h, w = img.shape[:2]
-        th, tw = self._fid_template.shape
         search_rad = 45
         detected: List[Tuple[float, float]] = []
+        confidences: List[float] = []
 
         img_f = img.astype(np.float32)
-        for nx, ny in nom_corners:
+        for (nx, ny), tmpl in zip(nom_corners, self._fid_templates):
+            th, tw = tmpl.shape
             x0, y0 = max(0, int(nx - search_rad)), max(0, int(ny - search_rad))
             x1, y1 = min(w, int(nx + search_rad)), min(h, int(ny + search_rad))
 
             roi = img_f[y0:y1, x0:x1]
             if roi.shape[0] < th or roi.shape[1] < tw:
                 detected.append((nx, ny))
+                confidences.append(0.0)
                 continue
 
-            res = cv2.matchTemplate(roi, self._fid_template, cv2.TM_CCOEFF_NORMED)
-            _, _, _, max_loc = cv2.minMaxLoc(res)
-            detected.append((float(x0 + max_loc[0] + tw / 2.0), float(y0 + max_loc[1] + th / 2.0)))
+            res = cv2.matchTemplate(roi, tmpl, cv2.TM_CCOEFF_NORMED)
+            _, max_val, _, (mx, my) = cv2.minMaxLoc(res)
+            confidences.append(float(max_val))
 
-        return tuple(detected)
+            # 1D parabolic sub-pixel refinement in X and Y
+            dx_sub, dy_sub = 0.0, 0.0
+            if 0 < mx < res.shape[1] - 1:
+                denom = res[my, mx - 1] - 2.0 * res[my, mx] + res[my, mx + 1]
+                if abs(denom) > 1e-6:
+                    dx_sub = float(np.clip(0.5 * (res[my, mx - 1] - res[my, mx + 1]) / denom, -0.5, 0.5))
+            if 0 < my < res.shape[0] - 1:
+                denom = res[my - 1, mx] - 2.0 * res[my, mx] + res[my + 1, mx]
+                if abs(denom) > 1e-6:
+                    dy_sub = float(np.clip(0.5 * (res[my - 1, mx] - res[my + 1, mx]) / denom, -0.5, 0.5))
+
+            detected.append((float(x0 + mx + dx_sub + tw / 2.0), float(y0 + my + dy_sub + th / 2.0)))
+
+        return tuple(detected), float(min(confidences))

@@ -85,7 +85,7 @@ if __name__ == "__main__":
     lots = _make_dummy_lots(n_lots=60, seq_len=25, seed=42)
     train_lots, val_lots, test_lots = lots[:36], lots[36:48], lots[48:]
 
-    for mtype in ("mlp_baseline", "gru", "transformer_gru_ae"):
+    for mtype in ("mlp_baseline", "gru", "lstm", "ccnn_gru", "transformer_gru_ae"):
         pipe = DecisionEnginePipeline(
             model_cfg=ModelConfig(model_type=mtype),
             train_cfg=TrainConfig(epochs=20, batch_size=8),

@@ -26,6 +26,7 @@ class Stage4FeatureExtractor:
         macro_warpage: Tuple[Tuple[float, float], ...],
         origin: str,
         start_id: int = 0,
+        signed_diff_map: Optional[np.ndarray] = None,
     ) -> List[ItemizedDefect]:
         src_f = src_img.astype(np.float32)
         gx = cv2.Sobel(src_f, cv2.CV_32F, 1, 0, ksize=3)
@@ -84,6 +85,11 @@ class Stage4FeatureExtractor:
                         else 0.0
                     ),
                     macro_warpage_at_xy=self._interpolate_warpage(cx, cy, macro_warpage),
+                    signed_diff_score=(
+                        float(np.mean(signed_diff_map[y : y + bh, x : x + bw][roi_mask == 1]))
+                        if signed_diff_map is not None
+                        else 0.0
+                    ),
                 )
             )
 

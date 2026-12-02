@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -35,6 +35,27 @@ class DefectSeparationEngine:
         self.stage3 = Stage3Segmenter(min_blob_area=min_blob_area)
         self.stage4 = Stage4FeatureExtractor(self.limits)
 
+    def _mask_gross_die_defects(
+        self,
+        diff_map: np.ndarray,
+        missing_sites: List[Tuple[int, int]],
+        shifted_sites: List[Tuple[int, int, float, float]],
+        pad_px: int = 12,
+    ) -> np.ndarray:
+        """Prevents missing/shifted die pockets from polluting surface-defect blob stats."""
+        masked = diff_map.copy()
+        lim = self.limits
+        half = lim.die_size_px // 2 + pad_px
+        h, w = masked.shape[:2]
+
+        gross_sites = list(missing_sites) + [(r, c) for r, c, _, _ in shifted_sites]
+        for r, c in gross_sites:
+            cx = int(round(lim.frame_x_px + lim.street_x_px * (c + 1) + lim.die_size_px * (c + 0.5)))
+            cy = int(round(lim.frame_y_px + lim.street_y_px * (r + 1) + lim.die_size_px * (r + 0.5)))
+            masked[max(0, cy - half) : min(h, cy + half), max(0, cx - half) : min(w, cx + half)] = 0.0
+
+        return masked
+
     def analyze_pair(
         self,
         tray_id: str,
@@ -51,16 +72,20 @@ class DefectSeparationEngine:
 
         # Stage 2: Candidate maps & site-level telemetry
         bump_contrast = self.stage2.estimate_media_bump_contrast(reg.outgoing_aligned)
-        missing_count, shifted_sites = self.stage2.check_die_sites(
-            reg.incoming_aligned, reg.outgoing_aligned
-        )
-        diff_map, incoming_map = self.stage2.run(
+        diff_map, signed_diff_map, incoming_map, _, _ = self.stage2.run(
             reg.incoming_aligned, reg.outgoing_aligned, gold_gray
         )
+        missing_sites, shifted_sites = self.stage2.check_die_sites(
+            reg.incoming_aligned, reg.outgoing_aligned
+        )
+        missing_count = len(missing_sites)
+
+        # Mask gross die defects so Stage 3 only segments FM, burns, and shavings
+        clean_diff_map = self._mask_gross_die_defects(diff_map, missing_sites, shifted_sites)
 
         # Stage 3: Segmentation
         proc_labels, proc_stats, proc_centroids = self.stage3.run(
-            diff_map, reg.outgoing_aligned, self.diff_sigma_thresh
+            clean_diff_map, reg.outgoing_aligned, self.diff_sigma_thresh
         )
         inc_seg = (
             self.stage3.run(incoming_map, reg.incoming_aligned, self.incoming_sigma_thresh)
@@ -79,6 +104,7 @@ class DefectSeparationEngine:
             macro_warpage=reg.macro_warpage_px,
             origin="process_induced",
             start_id=0,
+            signed_diff_map=signed_diff_map,
         )
 
         if inc_seg is not None:
@@ -93,6 +119,7 @@ class DefectSeparationEngine:
                 macro_warpage=reg.macro_warpage_px,
                 origin="incoming",
                 start_id=len(defects),
+                signed_diff_map=signed_diff_map,
             )
             proc_coords = [(d.x_px, d.y_px) for d in defects]
             for d in inc_defects:
@@ -106,6 +133,7 @@ class DefectSeparationEngine:
             missing_die_count=missing_count,
             shifted_die_sites=shifted_sites,
             defects=defects,
+            reg_confidence=reg.reg_confidence,
         )
 
     @staticmethod

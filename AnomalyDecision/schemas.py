@@ -7,8 +7,8 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 
-# Exact 13-feature ordering from DefectEngine.schemas.TrayInspectionResult.to_tray_feature_vector()
-FEATURE_NAMES: Tuple[str, ...] = (
+# Exact feature ordering from DefectEngine.schemas.TrayInspectionResult.to_tray_feature_vector()
+FEATURE_NAMES = [
     "mean_warpage_mag",
     "media_bump_contrast",
     "missing_die_count",
@@ -22,8 +22,17 @@ FEATURE_NAMES: Tuple[str, ...] = (
     "process_active_max_intensity",
     "process_active_max_contrast",
     "process_active_mean_gradient",
-)
-
+    "process_active_max_signed_diff",
+    "process_active_min_signed_diff",
+    "reg_confidence",
+    "process_active_min_intensity",
+    "process_active_min_contrast",
+    "process_active_max_pos_contrast",
+    "process_active_min_solidity",
+    "process_active_max_aspect_ratio",
+    "process_bond_pad_count",
+    "process_street_total_area",
+]
 
 class DispositionClass(IntEnum):
     CLEAN = 0
@@ -34,12 +43,15 @@ class DispositionClass(IntEnum):
 
 @dataclass
 class ModelConfig:
-    model_type: str = "gru"          # "gru", "transformer_gru_ae", or "mlp_baseline"
+    model_type: str = "gru"          # "gru", "lstm", "ccnn_gru", "transformer_gru_ae", or "mlp_baseline"
     input_dim: int = len(FEATURE_NAMES)
     hidden_dim: int = 64
     num_layers: int = 2
     num_classes: int = len(DispositionClass)
     dropout: float = 0.2
+    # Causal CNN-GRU specific parameters
+    conv_channels: int = 32
+    kernel_size: int = 3
     # Transformer-GRU Autoencoder specific parameters
     nhead: int = 2
     latent_dim: int = 16
@@ -60,9 +72,9 @@ class TrainConfig:
 
 @dataclass
 class LotRecord:
-    """One sequential lot of trays (T timesteps x 13 features)."""
+    """One sequential lot of trays (T timesteps x len(FEATURE_NAMES) features)."""
     lot_id: str
-    features: np.ndarray             # Shape: (T, 13), float32
+    features: np.ndarray             # Shape: (T, len(FEATURE_NAMES)), float32
     labels: np.ndarray               # Shape: (T,), int64 (DispositionClass values)
     excursion_start_idx: Optional[int] = None  # First tray where harmful excursion begins
 
