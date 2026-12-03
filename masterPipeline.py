@@ -41,18 +41,18 @@ from pipelineReport.schemas import SweepCellResult
 # ==============================================================================
 # GLOBAL EXECUTION FLAGS (Toggle any module on/off independently)
 # ==============================================================================
-RUN_MODULE_1_TRAY_GEN = True       # Synthetic tray generation
-RUN_MODULE_2_EXTRACTOR = True      # Defect separation & 13-feature extraction
-RUN_MODULE_3_DECISION = True       # Sequence model training & evaluation
+RUN_MODULE_1_TRAY_GEN = False     # Synthetic tray generation
+RUN_MODULE_2_EXTRACTOR = False      # Defect separation & 13-feature extraction
+RUN_MODULE_3_DECISION = True      # Sequence model training & evaluation
 RUN_MODULE_4_REPORTING = True      # 300 DPI plots & CSV/MD/LaTeX tables
 
 # "FULL"    -> Writes golden/incoming/outgoing PNGs + manifests to disk (debug / figures)
 # "PARTIAL" -> Streams images in RAM only, discards PNGs immediately after extraction
-GEN_RUN_MODE = "PARTIAL"           # "FULL" or "PARTIAL"
+GEN_RUN_MODE = "FULL"           # "FULL" or "PARTIAL"
 
 # Multi-core CPU parallelism for Modules 1 & 2
 # Set to None to auto-use all CPU cores, or 1 to run sequentially for debugging
-NUM_WORKERS: Optional[int] = max(1, (os.cpu_count() or 2) - 2)  # Uses 10 of 12 cores
+NUM_WORKERS: Optional[int] = max(1, (os.cpu_count() or 2) - 1)  # Uses 10 of 12 cores
 
 # TBD
 RUN_OPTUNA_TUNING = True
@@ -65,9 +65,9 @@ NUM_LOTS_PER_CELL = 60             # Lots per (Difficulty, Camera Quality) cell
 TRAYS_PER_LOT = 25                 # Sequential trays per lot
 DIFFICULTIES = [DifficultyLevel.EASY, DifficultyLevel.MEDIUM, DifficultyLevel.HARD]   # EASY, MEDIUM, HARD
 CAMERA_QUALITIES = [0.9, 0.6, 0.3]
-MODELS_TO_RUN = ["mlp_baseline", "gru", "transformer_gru_ae"]
+MODELS_TO_RUN = ["mlp_baseline", "gru", "transformer_gru_ae", "ccnn_gru", "lstm"]
 
-EPOCHS = 15
+EPOCHS = 30
 BATCH_SIZE = 8
 SEEDS = [42]                       # Add more seeds (e.g., [42, 43, 44]) for Colab error bars
 HARMFUL_THRESHOLD = 0.50
@@ -75,14 +75,16 @@ HARMFUL_THRESHOLD = 0.50
 # Paths (all artifacts live under ./run_outputs/)
 ROOT_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = ROOT_DIR / f"run_outputs_{currentTime}"
-IMAGES_DIR = OUTPUT_DIR / "images"
-REPORTS_DIR = OUTPUT_DIR / "reports"
+EDIT_OUTPUT_DIR = ROOT_DIR / "run_outputs_20261202_025458"
+
+IMAGES_DIR = EDIT_OUTPUT_DIR / "images"
+REPORTS_DIR = EDIT_OUTPUT_DIR / "reports"
 MANIFEST_PATH = IMAGES_DIR / "manifests.json"
-LOTS_CACHE_PATH = OUTPUT_DIR / "lots_dataset.pkl"
-FEATURES_PARQUET_PATH = OUTPUT_DIR / "tray_features.parquet"
-EVAL_CACHE_PATH = OUTPUT_DIR / "eval_results.pkl"
-BEST_PARAMS_PATH = OUTPUT_DIR / "best_hyperparameters.json"
-CHECKPOINT_PATH = OUTPUT_DIR / "trained_model.pt"
+LOTS_CACHE_PATH = EDIT_OUTPUT_DIR / "lots_dataset.pkl"
+FEATURES_PARQUET_PATH = EDIT_OUTPUT_DIR / "tray_features.parquet"
+EVAL_CACHE_PATH = EDIT_OUTPUT_DIR / "eval_results.pkl"
+BEST_PARAMS_PATH = EDIT_OUTPUT_DIR / "best_hyperparameters.json"
+CHECKPOINT_PATH = EDIT_OUTPUT_DIR / "trained_model.pt"
 
 # ==============================================================================
 # WORKER PROCESS GLOBALS (Initialized once per worker to avoid overhead)
