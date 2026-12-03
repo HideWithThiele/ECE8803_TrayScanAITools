@@ -31,7 +31,7 @@ class ReportingPipeline:
 
     def generate_full_report(
         self,
-        model_name: str,
+        model_name: list[str],
         raw_cm: np.ndarray,
         norm_cm: np.ndarray,
         sample_lot_id: str,
@@ -44,18 +44,20 @@ class ReportingPipeline:
     ) -> ReportBundle:
         ext = self.style.save_format
         bundle = ReportBundle(output_dir=self.output_dir)
-
-        bundle.saved_files["confusion_matrix"] = self.stage1.plot(
-            raw_cm, norm_cm, model_name, self.output_dir / f"cm_{model_name}.{ext}"
-        )
-        bundle.saved_files["temporal_excursion"] = self.stage2.plot(
-            sample_lot_id,
-            sample_lot_scores,
-            threshold,
-            sample_excursion_start,
-            model_name,
-            self.output_dir / f"temporal_{sample_lot_id}.{ext}",
-        )
+        
+        for mod in model_name:
+            bundle.saved_files[f"confusion_matrix_{mod}"] = self.stage1.plot(
+                raw_cm, norm_cm, mod, self.output_dir / f"cm_{mod}.{ext}"
+            )
+            bundle.saved_files[f"temporal_excursion_{mod}"] = self.stage2.plot(
+                sample_lot_id,
+                sample_lot_scores,
+                threshold,
+                sample_excursion_start,
+                mod,
+                self.output_dir / f"temporal_{mod}_{sample_lot_id}.{ext}",
+            )
+            
         bundle.saved_files["pr_curve"] = self.stage3.plot_pr_comparison(
             pr_curves, self.output_dir / f"pr_comparison.{ext}"
         )
@@ -108,7 +110,7 @@ if __name__ == "__main__":
     ]
 
     bundle = pipe.generate_full_report(
-        model_name="transformer_gru_ae",
+        model_name=["transformer_gru_ae"],
         raw_cm=raw_cm,
         norm_cm=norm_cm,
         sample_lot_id="LOT_0042",
