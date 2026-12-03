@@ -41,22 +41,22 @@ from pipelineReport.schemas import SweepCellResult
 # ==============================================================================
 # GLOBAL EXECUTION FLAGS (Toggle any module on/off independently)
 # ==============================================================================
-RUN_MODULE_1_TRAY_GEN = False     # Synthetic tray generation
+RUN_MODULE_1_TRAY_GEN = False    # Synthetic tray generation
 RUN_MODULE_2_EXTRACTOR = False      # Defect separation & 13-feature extraction
-RUN_MODULE_3_DECISION = True      # Sequence model training & evaluation
+RUN_MODULE_3_DECISION = True     # Sequence model training & evaluation
 RUN_MODULE_4_REPORTING = True      # 300 DPI plots & CSV/MD/LaTeX tables
 
 # "FULL"    -> Writes golden/incoming/outgoing PNGs + manifests to disk (debug / figures)
 # "PARTIAL" -> Streams images in RAM only, discards PNGs immediately after extraction
-GEN_RUN_MODE = "FULL"           # "FULL" or "PARTIAL"
+GEN_RUN_MODE = "PARTIAL"           # "FULL" or "PARTIAL"
 
 # Multi-core CPU parallelism for Modules 1 & 2
 # Set to None to auto-use all CPU cores, or 1 to run sequentially for debugging
-NUM_WORKERS: Optional[int] = max(1, (os.cpu_count() or 2) - 1)  # Uses 10 of 12 cores
+NUM_WORKERS: Optional[int] = max(1, (os.cpu_count() or 2) - 2)  # Uses 10 of 12 cores
 
 # TBD
 RUN_OPTUNA_TUNING = True
-OPTUNA_TRIALS = 20
+OPTUNA_TRIALS = 30
 currentTime = datetime.now().strftime("%Y%m%d_%H%M%S")
 # ==============================================================================
 # EXPERIMENT CONFIGURATION (Keep small for local smoke tests; scale up on Colab)
@@ -653,6 +653,7 @@ def run_decision_engine(
     # Phase 3: Full Multi-Seed Evaluation Sweep
     sweep_results: List[SweepCellResult] = []
     pr_curves: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
+    model_reports: Dict[str, object] = {}
     featured_report = None
     featured_lot_id = None
     featured_excursion_start = None
@@ -732,6 +733,7 @@ def run_decision_engine(
                     for lot in test_lots
                 ])
                 pr_curves[mtype] = (y_true, y_score)
+                model_reports[mtype] = last_report
 
                 if mtype == MODELS_TO_RUN[-1] and last_pipe is not None:
                     featured_report = last_report
@@ -744,6 +746,7 @@ def run_decision_engine(
         "sweep_results": sweep_results,
         "pr_curves": pr_curves,
         "featured_report": featured_report,
+        "model_reports": model_reports,
         "featured_lot_id": featured_lot_id,
         "featured_excursion_start": featured_excursion_start,
         "plot_difficulty": DIFFICULTIES[0].value,
@@ -775,13 +778,16 @@ def run_reporting(eval_payload: Optional[Dict] = None) -> None:
             "run Module 3 with at least one valid model and lot cell first."
         )
 
+    # Older caches only hold the featured model's report
+    model_reports = eval_payload.get("model_reports") or {rep.model_type: rep}
+
     reporter = ReportingPipeline(REPORTS_DIR)
     bundle = reporter.generate_full_report(
-        model_name=rep.model_type,
-        raw_cm=rep.confusion_matrix,
-        norm_cm=rep.normalized_cm,
+        model_name=list(model_reports),
+        raw_cm={m: r.confusion_matrix for m, r in model_reports.items()},
+        norm_cm={m: r.normalized_cm for m, r in model_reports.items()},
         sample_lot_id=lot_id,
-        sample_lot_scores=rep.per_lot_scores[lot_id],
+        sample_lot_scores={m: r.per_lot_scores[lot_id] for m, r in model_reports.items()},
         sample_excursion_start=eval_payload["featured_excursion_start"],
         threshold=rep.threshold,
         pr_curves=eval_payload["pr_curves"],

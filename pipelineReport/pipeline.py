@@ -31,11 +31,11 @@ class ReportingPipeline:
 
     def generate_full_report(
         self,
-        model_name: list[str],
-        raw_cm: np.ndarray,
-        norm_cm: np.ndarray,
+        model_name: List[str],
+        raw_cm: Dict[str, np.ndarray],
+        norm_cm: Dict[str, np.ndarray],
         sample_lot_id: str,
-        sample_lot_scores: List[float],
+        sample_lot_scores: Dict[str, List[float]],
         sample_excursion_start: Optional[int],
         threshold: float,
         pr_curves: Dict[str, Tuple[np.ndarray, np.ndarray]],
@@ -44,14 +44,17 @@ class ReportingPipeline:
     ) -> ReportBundle:
         ext = self.style.save_format
         bundle = ReportBundle(output_dir=self.output_dir)
-        
+
+        if isinstance(model_name, str):
+            raise TypeError("model_name must be a list of model names, not a single string.")
+
         for mod in model_name:
             bundle.saved_files[f"confusion_matrix_{mod}"] = self.stage1.plot(
-                raw_cm, norm_cm, mod, self.output_dir / f"cm_{mod}.{ext}"
+                raw_cm[mod], norm_cm[mod], mod, self.output_dir / f"cm_{mod}.{ext}"
             )
             bundle.saved_files[f"temporal_excursion_{mod}"] = self.stage2.plot(
                 sample_lot_id,
-                sample_lot_scores,
+                sample_lot_scores[mod],
                 threshold,
                 sample_excursion_start,
                 mod,
@@ -111,10 +114,10 @@ if __name__ == "__main__":
 
     bundle = pipe.generate_full_report(
         model_name=["transformer_gru_ae"],
-        raw_cm=raw_cm,
-        norm_cm=norm_cm,
+        raw_cm={"transformer_gru_ae": raw_cm},
+        norm_cm={"transformer_gru_ae": norm_cm},
         sample_lot_id="LOT_0042",
-        sample_lot_scores=lot_scores,
+        sample_lot_scores={"transformer_gru_ae": lot_scores},
         sample_excursion_start=10,
         threshold=0.50,
         pr_curves=pr_curves,
