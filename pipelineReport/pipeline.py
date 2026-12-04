@@ -10,10 +10,11 @@ from pipelineReport.confusionMatrix import Stage1ConfusionPlotter
 from pipelineReport.temporalPlotter import Stage2TemporalPlotter
 from pipelineReport.curverPlotter import Stage3CurvePlotter
 from pipelineReport.sweepReport import Stage4SweepReporter
+from pipelineReport.robustnessPlots import Stage5RobustnessPlotter
 
 
 class ReportingPipeline:
-    """Orchestrates Stages 1–4 of the Evaluation & Reporting Visuals engine."""
+    """Orchestrates Stages 1–5 of the Evaluation & Reporting Visuals engine."""
 
     def __init__(
         self,
@@ -28,6 +29,60 @@ class ReportingPipeline:
         self.stage2 = Stage2TemporalPlotter(self.style)
         self.stage3 = Stage3CurvePlotter(self.style)
         self.stage4 = Stage4SweepReporter(self.style)
+        self.stage5 = Stage5RobustnessPlotter(self.style)
+
+    def generate_robustness_report(
+        self,
+        robustness: Dict,
+        example_camera_quality: Optional[float] = None,
+    ) -> ReportBundle:
+        """
+        Low-data learning curves, noise-robustness charts, and harmful-class summaries.
+        robustness keys: learning_curve, noise, harmful, pooled_pr (each keyed by model name).
+        """
+        ext = self.style.save_format
+        bundle = ReportBundle(output_dir=self.output_dir)
+
+        if robustness.get("learning_curve"):
+            bundle.saved_files["learning_curve"] = self.stage5.plot_learning_curve(
+                robustness["learning_curve"], self.output_dir / f"learning_curve.{ext}"
+            )
+
+        noise = robustness.get("noise") or {}
+        if noise:
+            bundle.saved_files["noise_robustness"] = self.stage5.plot_noise_bars(
+                noise, self.output_dir / f"noise_robustness.{ext}"
+            )
+            for model, per_q in noise.items():
+                cms = {q: v for q, v in per_q.items() if "cm_norm" in v}
+                if cms:
+                    bundle.saved_files[f"cm_clean_vs_noisy_{model}"] = self.stage5.plot_noise_confusion(
+                        model,
+                        {q: {"norm": v["cm_norm"], "raw": v["cm_raw"]} for q, v in cms.items()},
+                        self.output_dir / f"cm_clean_vs_noisy_{model}.{ext}",
+                    )
+
+        harmful = robustness.get("harmful") or {}
+        if harmful:
+            bundle.saved_files["harmful_class_summary"] = self.stage5.plot_harmful_summary(
+                harmful, self.output_dir / f"harmful_class_summary.{ext}"
+            )
+        if robustness.get("pooled_pr"):
+            bundle.saved_files["pr_harmful_pooled"] = self.stage3.plot_pr_comparison(
+                robustness["pooled_pr"],
+                self.output_dir / f"pr_harmful_pooled.{ext}",
+                title="Harmful Excursion PR Curve — All Cells Pooled",
+            )
+
+        if example_camera_quality is not None:
+            from pipelineReport.trayExample import render_compact_fm_example
+
+            bundle.saved_files["compact_fm_example"] = render_compact_fm_example(
+                self.output_dir / f"compact_fm_example.{ext}",
+                camera_quality=example_camera_quality,
+                style=self.style,
+            )
+        return bundle
 
     def generate_full_report(
         self,
@@ -41,18 +96,21 @@ class ReportingPipeline:
         pr_curves: Dict[str, Tuple[np.ndarray, np.ndarray]],
         sweep_results: List[SweepCellResult],
         sweep_plot_difficulty: str = "hard",
+        label: Optional[str] = None,
     ) -> ReportBundle:
         ext = self.style.save_format
         bundle = ReportBundle(output_dir=self.output_dir)
+        suffix = f"_{label}" if label else ""
 
         if isinstance(model_name, str):
             raise TypeError("model_name must be a list of model names, not a single string.")
 
         for mod in model_name:
-            bundle.saved_files[f"confusion_matrix_{mod}"] = self.stage1.plot(
-                raw_cm[mod], norm_cm[mod], mod, self.output_dir / f"cm_{mod}.{ext}"
+            bundle.saved_files[f"confusion_matrix_{mod}{suffix}"] = self.stage1.plot(
+                raw_cm[mod], norm_cm[mod], f"{mod} ({label})" if label else mod,
+                self.output_dir / f"cm_{mod}{suffix}.{ext}",
             )
-            bundle.saved_files[f"temporal_excursion_{mod}"] = self.stage2.plot(
+            bundle.saved_files[f"temporal_excursion_{mod}{suffix}"] = self.stage2.plot(
                 sample_lot_id,
                 sample_lot_scores[mod],
                 threshold,
@@ -60,12 +118,17 @@ class ReportingPipeline:
                 mod,
                 self.output_dir / f"temporal_{mod}_{sample_lot_id}.{ext}",
             )
-            
-        bundle.saved_files["pr_curve"] = self.stage3.plot_pr_comparison(
-            pr_curves, self.output_dir / f"pr_comparison.{ext}"
+
+        bundle.saved_files[f"pr_curve{suffix}"] = self.stage3.plot_pr_comparison(
+            pr_curves,
+            self.output_dir / f"pr_comparison{suffix}.{ext}",
+            title=(
+                f"Precision-Recall Curve — Harmful Excursion Detection ({label.capitalize()})"
+                if label else "Precision-Recall Curve — Harmful Excursion Detection"
+            ),
         )
         bundle.saved_files.update(self.stage4.export_tables(sweep_results, self.output_dir))
-        bundle.saved_files["snr_sensitivity"] = self.stage4.plot_snr_sensitivity(
+        bundle.saved_files[f"snr_sensitivity_{sweep_plot_difficulty}"] = self.stage4.plot_snr_sensitivity(
             sweep_results,
             sweep_plot_difficulty,
             self.output_dir / f"snr_sensitivity_{sweep_plot_difficulty}.{ext}",

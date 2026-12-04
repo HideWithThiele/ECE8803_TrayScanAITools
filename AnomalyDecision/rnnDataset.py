@@ -37,6 +37,7 @@ class FeatureScaler:
                     features=x,
                     labels=lot.labels.astype(np.int64),
                     excursion_start_idx=lot.excursion_start_idx,
+                    compact_fm=lot.compact_fm,
                 )
             )
         return scaled

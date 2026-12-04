@@ -29,6 +29,7 @@ from TrayDetailExtractor.pipeline import DefectSeparationEngine
 from AnomalyDecision.pipeline import DecisionEnginePipeline
 from AnomalyDecision.schemas import (
     DispositionClass,
+    EvaluationReport,
     FEATURE_NAMES,
     LotRecord,
     ModelConfig,
@@ -36,15 +37,23 @@ from AnomalyDecision.schemas import (
 )
 from pipelineReport.pipeline import ReportingPipeline
 from pipelineReport.schemas import SweepCellResult
+from AnomalyDecision.robustness import (
+    harmful_metrics,
+    macro_f1_from_cm,
+    noise_slice_metrics,
+    pooled_pr_inputs,
+    stratified_order,
+    subsample_lots,
+)
 
 
 # ==============================================================================
 # GLOBAL EXECUTION FLAGS (Toggle any module on/off independently)
 # ==============================================================================
-RUN_MODULE_1_TRAY_GEN = False    # Synthetic tray generation
+RUN_MODULE_1_TRAY_GEN = False       # Synthetic tray generation
 RUN_MODULE_2_EXTRACTOR = False      # Defect separation & 13-feature extraction
-RUN_MODULE_3_DECISION = True     # Sequence model training & evaluation
-RUN_MODULE_4_REPORTING = True      # 300 DPI plots & CSV/MD/LaTeX tables
+RUN_MODULE_3_DECISION = True        # Sequence model training & evaluation
+RUN_MODULE_4_REPORTING = True       # 300 DPI plots & CSV/MD/LaTeX tables
 
 # "FULL"    -> Writes golden/incoming/outgoing PNGs + manifests to disk (debug / figures)
 # "PARTIAL" -> Streams images in RAM only, discards PNGs immediately after extraction
@@ -52,7 +61,7 @@ GEN_RUN_MODE = "PARTIAL"           # "FULL" or "PARTIAL"
 
 # Multi-core CPU parallelism for Modules 1 & 2
 # Set to None to auto-use all CPU cores, or 1 to run sequentially for debugging
-NUM_WORKERS: Optional[int] = max(1, (os.cpu_count() or 2) - 2)  # Uses 10 of 12 cores
+NUM_WORKERS: Optional[int] = max(1, (os.cpu_count() or 2) - 4)  # Uses 10 of 12 cores
 
 # TBD
 RUN_OPTUNA_TUNING = True
@@ -61,16 +70,20 @@ currentTime = datetime.now().strftime("%Y%m%d_%H%M%S")
 # ==============================================================================
 # EXPERIMENT CONFIGURATION (Keep small for local smoke tests; scale up on Colab)
 # ==============================================================================
-NUM_LOTS_PER_CELL = 60             # Lots per (Difficulty, Camera Quality) cell
-TRAYS_PER_LOT = 25                 # Sequential trays per lot
+NUM_LOTS_PER_CELL = 200             # Lots per (Difficulty, Camera Quality) cell
+TRAYS_PER_LOT = 15                 # Sequential trays per lot
 DIFFICULTIES = [DifficultyLevel.EASY, DifficultyLevel.MEDIUM, DifficultyLevel.HARD]   # EASY, MEDIUM, HARD
-CAMERA_QUALITIES = [0.9, 0.6, 0.3]
+CAMERA_QUALITIES = [0.6, 0.4, 0.2]
 MODELS_TO_RUN = ["mlp_baseline", "gru", "transformer_gru_ae", "ccnn_gru", "lstm"]
 
-EPOCHS = 30
+EPOCHS = 40
 BATCH_SIZE = 8
 SEEDS = [42]                       # Add more seeds (e.g., [42, 43, 44]) for Colab error bars
-HARMFUL_THRESHOLD = 0.50
+HARMFUL_THRESHOLD = 0.30
+
+# Robustness studies reported in Module 4
+RUN_ROBUSTNESS_STUDIES = True
+LEARNING_CURVE_FRACTIONS = [0.10, 0.25, 0.50, 1.00]   # Fraction of training lots used
 
 # Paths (all artifacts live under ./run_outputs/)
 ROOT_DIR = Path(__file__).resolve().parent
@@ -121,9 +134,9 @@ def tune_hyperparameters(
     def objective(trial: optuna.Trial) -> float:
         m_cfg = ModelConfig(
             model_type=model_type,
-            hidden_dim=trial.suggest_categorical("hidden_dim", [32, 64, 128]),
-            num_layers=trial.suggest_int("num_layers", 1, 2),
-            dropout=trial.suggest_float("dropout", 0.1, 0.4),
+            hidden_dim=trial.suggest_categorical("hidden_dim", [32, 64, 128, 256]),
+            num_layers=trial.suggest_int("num_layers", 1, 3),
+            dropout=trial.suggest_float("dropout", 0.1, 0.45),
             ae_loss_weight=(
                 trial.suggest_float("ae_loss_weight", 0.1, 0.5)
                 if model_type == "transformer_gru_ae"
@@ -206,6 +219,29 @@ def label_tray_disposition(
         return DispositionClass.INCOMING_ONLY
 
     return DispositionClass.CLEAN
+
+
+def is_compact_fm_excursion(out_state: TrayState, limits: TrayLimits) -> bool:
+    """
+    True when a harmful tray is harmful solely because of compact (low aspect ratio) foreign material:
+    foreign material on a die or under a die, with no missing/shifted die, burn, or elongated metal shaving.
+    """
+    half = limits.die_size_px / 2.0
+    found = False
+    for d in out_state.defects:
+        if d.origin != DefectOrigin.PROCESS_INDUCED:
+            continue
+        if d.defect_type in (
+            DefectType.MISSING_DIE, DefectType.SHIFTED_DIE, DefectType.BURN, DefectType.METAL_SHAVING,
+        ):
+            return False
+        if d.defect_type == DefectType.FM_UNDER_DIE:
+            found = True
+        elif d.defect_type == DefectType.FOREIGN_MATERIAL and d.row is not None and d.col is not None:
+            cx, cy = out_state.nominal_site_center(d.row, d.col)
+            if abs(d.x_px - cx) <= half and abs(d.y_px - cy) <= half:
+                found = True
+    return found
 
 
 def make_healthy_outgoing(incoming: TrayState) -> TrayState:
@@ -308,6 +344,7 @@ def _process_lot_gen_extract(task: Dict) -> Dict:
 
     feats_list: List[List[float]] = []
     labels_list: List[int] = []
+    compact_list: List[bool] = []
     flat_rows: List[Dict] = []
     tray_manifest_entries: List[Dict] = []
 
@@ -334,6 +371,7 @@ def _process_lot_gen_extract(task: Dict) -> Dict:
         seed_cursor += 10
 
         label = int(label_tray_disposition(inc, out, limits))
+        compact_fm = label == int(DispositionClass.HARMFUL_EXCURSION) and is_compact_fm_excursion(out, limits)
 
         if save_pngs:
             in_name = f"{tray_id}_in.png"
@@ -341,7 +379,10 @@ def _process_lot_gen_extract(task: Dict) -> Dict:
             cv2.imwrite(str(images_dir / in_name), img_in)
             cv2.imwrite(str(images_dir / out_name), img_out)
             tray_manifest_entries.append(
-                {"tray_id": tray_id, "in_file": in_name, "out_file": out_name, "label": label}
+                {
+                    "tray_id": tray_id, "in_file": in_name, "out_file": out_name,
+                    "label": label, "compact_fm": compact_fm,
+                }
             )
 
         if engine is not None:
@@ -349,6 +390,7 @@ def _process_lot_gen_extract(task: Dict) -> Dict:
             vec = res.to_tray_feature_vector()
             feats_list.append([vec[k] for k in FEATURE_NAMES])
             labels_list.append(label)
+            compact_list.append(compact_fm)
             flat_rows.append(
                 {
                     **vec,
@@ -357,6 +399,7 @@ def _process_lot_gen_extract(task: Dict) -> Dict:
                     "difficulty": diff.value,
                     "camera_quality": qual,
                     "label": label,
+                    "compact_fm": compact_fm,
                 }
             )
 
@@ -366,6 +409,7 @@ def _process_lot_gen_extract(task: Dict) -> Dict:
             features=np.array(feats_list, dtype=np.float32),
             labels=np.array(labels_list, dtype=np.int64),
             excursion_start_idx=excursion_start_idx,
+            compact_fm=np.array(compact_list, dtype=bool),
         )
         if engine is not None
         else None
@@ -402,6 +446,7 @@ def _process_lot_disk_extract(task: Dict) -> Dict:
     cell_key = (lot_meta["difficulty"], float(lot_meta["camera_quality"]))
     feats_list: List[List[float]] = []
     labels_list: List[int] = []
+    compact_list: List[bool] = []
     flat_rows: List[Dict] = []
 
     for tray_meta in lot_meta["trays"]:
@@ -412,6 +457,7 @@ def _process_lot_disk_extract(task: Dict) -> Dict:
 
         feats_list.append([vec[k] for k in FEATURE_NAMES])
         labels_list.append(int(tray_meta["label"]))
+        compact_list.append(tray_meta.get("compact_fm"))
         flat_rows.append(
             {
                 **vec,
@@ -420,6 +466,7 @@ def _process_lot_disk_extract(task: Dict) -> Dict:
                 "difficulty": lot_meta["difficulty"],
                 "camera_quality": float(lot_meta["camera_quality"]),
                 "label": int(tray_meta["label"]),
+                "compact_fm": tray_meta.get("compact_fm"),
             }
         )
 
@@ -428,6 +475,10 @@ def _process_lot_disk_extract(task: Dict) -> Dict:
         features=np.array(feats_list, dtype=np.float32),
         labels=np.array(labels_list, dtype=np.int64),
         excursion_start_idx=lot_meta["excursion_start_idx"],
+        # Manifests written before this tag existed have no compact_fm entries
+        compact_fm=(
+            np.array(compact_list, dtype=bool) if all(c is not None for c in compact_list) else None
+        ),
     )
     return {
         "order_idx": task["order_idx"],
@@ -612,6 +663,56 @@ def _save_extracted_datasets(
 # ==============================================================================
 # MODULE 3: SEQUENCE DECISION ENGINE
 # ==============================================================================
+SPLIT_SEED = 42
+
+
+def _make_pipeline(m_cfg: ModelConfig, tuned_cfg: TrainConfig, seed: int) -> DecisionEnginePipeline:
+    return DecisionEnginePipeline(
+        model_cfg=m_cfg,
+        train_cfg=TrainConfig(
+            epochs=tuned_cfg.epochs,
+            batch_size=tuned_cfg.batch_size,
+            lr=tuned_cfg.lr,
+            weight_decay=tuned_cfg.weight_decay,
+            patience=tuned_cfg.patience,
+            grad_clip=tuned_cfg.grad_clip,
+            seed=seed,
+            device=tuned_cfg.device,
+        ),
+        harmful_threshold=HARMFUL_THRESHOLD,
+    )
+
+
+def split_lots_pooled(
+    lots_by_cell: Dict[Tuple[str, float], List[LotRecord]], seed: int = SPLIT_SEED
+) -> Tuple[List[LotRecord], List[LotRecord], List[LotRecord], Dict[Tuple[str, float], List[LotRecord]]]:
+    """
+    Pools every cell into one 60/20/20 train/val/test split, stratified by (cell, lot type) so each
+    cell contributes every lot type (healthy / harmful / benign drift) to every split.
+    Returns train, val, test, and the test lots grouped by cell for per-cell evaluation.
+    """
+    rng = np.random.default_rng(seed)
+    groups: Dict[Tuple[Tuple[str, float], int], List[LotRecord]] = {}
+    for cell, lots in lots_by_cell.items():
+        for lot in lots:
+            lot_type = int(lot.lot_id.rsplit("_", 1)[1]) % 3
+            groups.setdefault((cell, lot_type), []).append(lot)
+
+    train: List[LotRecord] = []
+    val: List[LotRecord] = []
+    test: List[LotRecord] = []
+    test_by_cell: Dict[Tuple[str, float], List[LotRecord]] = {cell: [] for cell in lots_by_cell}
+    for (cell, _), grp in groups.items():
+        grp = [grp[i] for i in rng.permutation(len(grp))]
+        n_tr = max(1, int(0.6 * len(grp)))
+        n_va = max(1, int(0.2 * len(grp)))
+        train.extend(grp[:n_tr])
+        val.extend(grp[n_tr : n_tr + n_va])
+        te = grp[n_tr + n_va :]
+        test.extend(te)
+        test_by_cell[cell].extend(te)
+    return train, val, test, test_by_cell
+
 
 def run_decision_engine(
     lots_by_cell: Optional[Dict[Tuple[str, float], List[LotRecord]]] = None
@@ -629,20 +730,24 @@ def run_decision_engine(
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     rep_qual = CAMERA_QUALITIES[len(CAMERA_QUALITIES) // 2]
-    rep_cell_key = (DIFFICULTIES[0].value, float(rep_qual))
+    feat_cell_key = (DIFFICULTIES[-1].value, float(rep_qual))
 
-    # Phase 2: Lock hyperparameters once per model type on the representative cell
+    train_lots, val_lots, test_lots, test_by_cell = split_lots_pooled(lots_by_cell)
+    print(
+        f"\n[Split] Pooled stratified split | Train: {len(train_lots)} lots | "
+        f"Val: {len(val_lots)} lots | Test: {len(test_lots)} lots "
+        f"(shared by all {len(MODELS_TO_RUN)} models)"
+    )
+
+    # Phase 2: Lock hyperparameters once per model type on the pooled train/val split
     tuned_configs: Dict[str, Tuple[ModelConfig, TrainConfig]] = {}
     tuned_params_log: Dict[str, Dict] = {}
 
     if RUN_OPTUNA_TUNING:
-        tuning_lots = lots_by_cell.get(rep_cell_key) or next(iter(lots_by_cell.values()))
-        n_tr = max(2, int(0.6 * len(tuning_lots)))
-        n_va = max(1, int(0.2 * len(tuning_lots)))
-        print(f"\n[Phase 2] Running Optuna ({OPTUNA_TRIALS} trials/model) on cell {rep_cell_key}...")
+        print(f"\n[Phase 2] Running Optuna ({OPTUNA_TRIALS} trials/model) on the pooled split...")
         for mtype in MODELS_TO_RUN:
             m_cfg, t_cfg, raw_params = tune_hyperparameters(
-                mtype, tuning_lots[:n_tr], tuning_lots[n_tr : n_tr + n_va], n_trials=OPTUNA_TRIALS
+                mtype, train_lots, val_lots, n_trials=OPTUNA_TRIALS
             )
             tuned_configs[mtype] = (m_cfg, t_cfg)
             tuned_params_log[mtype] = raw_params
@@ -653,67 +758,123 @@ def run_decision_engine(
     # Phase 3: Full Multi-Seed Evaluation Sweep
     sweep_results: List[SweepCellResult] = []
     pr_curves: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
-    model_reports: Dict[str, object] = {}
+    model_reports: Dict[str, EvaluationReport] = {}
     featured_report = None
     featured_lot_id = None
     featured_excursion_start = None
+    robustness: Dict[str, Dict] = {"learning_curve": {}, "noise": {}, "harmful": {}, "pooled_pr": {}}
 
-    for (diff_str, qual), lots in lots_by_cell.items():
-        n = len(lots)
-        n_train = max(2, int(0.6 * n))
-        n_val = max(1, int(0.2 * n))
-        train_lots = lots[:n_train]
-        val_lots = lots[n_train : n_train + n_val]
-        test_lots = lots[n_train + n_val :] or val_lots
+    # One representative lot per difficulty (first excursion lot in its representative-quality test cell)
+    by_difficulty: Dict[str, Dict] = {}
+    for diff in DIFFICULTIES:
+        cell_test_lots = test_by_cell.get((diff.value, float(rep_qual)))
+        if not cell_test_lots:
+            continue
+        exc_lot = next((l for l in cell_test_lots if l.excursion_start_idx is not None), cell_test_lots[0])
+        by_difficulty[diff.value] = {
+            "model_reports": {},
+            "pr_curves": {},
+            "lot_id": exc_lot.lot_id,
+            "excursion_start": exc_lot.excursion_start_idx,
+        }
 
-        for mtype in MODELS_TO_RUN:
-            m_cfg, tuned_train_cfg = tuned_configs.get(
-                mtype,
-                (
-                    ModelConfig(model_type=mtype),
-                    TrainConfig(epochs=EPOCHS, batch_size=BATCH_SIZE),
-                ),
+    for mtype in MODELS_TO_RUN:
+        m_cfg, tuned_train_cfg = tuned_configs.get(
+            mtype,
+            (
+                ModelConfig(model_type=mtype),
+                TrainConfig(epochs=EPOCHS, batch_size=BATCH_SIZE),
+            ),
+        )
+        cell_metrics: Dict[Tuple[str, float], Dict[str, List[float]]] = {
+            cell: {"recall": [], "far": [], "f1": [], "pr_auc": [], "ttd": []}
+            for cell, cell_lots in test_by_cell.items()
+            if cell_lots
+        }
+        last_cell_reports: Dict[Tuple[str, float], EvaluationReport] = {}
+        last_pipe = None
+
+        # Robustness accumulators (one entry per seed)
+        lc_acc: Dict[float, List[float]] = {f: [] for f in LEARNING_CURVE_FRACTIONS}
+        lc_counts: Dict[float, int] = {}
+        noise_acc: Dict[float, Dict[str, List[float]]] = {
+            float(q): {"macro_f1": [], "fpr_benign": [], "fpr_incoming": []} for q in CAMERA_QUALITIES
+        }
+        noise_cm: Dict[float, Dict[str, np.ndarray]] = {}
+        harm_acc: Dict[str, List[float]] = {}
+        pooled_pr: Optional[Tuple[np.ndarray, np.ndarray]] = None
+
+        for seed in SEEDS:
+            pipe = _make_pipeline(m_cfg, tuned_train_cfg, seed)
+            _, overall = pipe.fit_and_evaluate(train_lots, val_lots, test_lots)
+            last_pipe = pipe
+            print(
+                f"[Module 3] {mtype:18s} | seed={seed} | ALL CELLS | "
+                f"Recall={overall.harmful_recall:.3f} FAR={overall.false_alarm_rate:.3f} "
+                f"PR-AUC={overall.pr_auc:.3f} TTD={overall.avg_ttd_trays}"
             )
-            recalls, fars, f1s, pr_aucs, ttds = [], [], [], [], []
-            last_pipe = None
-            last_report = None
 
-            for seed in SEEDS:
-                pipe = DecisionEnginePipeline(
-                    model_cfg=m_cfg,
-                    train_cfg=TrainConfig(
-                        epochs=tuned_train_cfg.epochs,
-                        batch_size=tuned_train_cfg.batch_size,
-                        lr=tuned_train_cfg.lr,
-                        weight_decay=tuned_train_cfg.weight_decay,
-                        patience=tuned_train_cfg.patience,
-                        grad_clip=tuned_train_cfg.grad_clip,
-                        seed=seed,
-                        device=tuned_train_cfg.device,
-                    ),
-                    harmful_threshold=HARMFUL_THRESHOLD,
+            if RUN_ROBUSTNESS_STUDIES:
+                # 1) Learning curve: retrain on nested stratified subsets, always test on the shared test set
+                ordered_train = stratified_order(train_lots, seed=seed)
+                for frac in LEARNING_CURVE_FRACTIONS:
+                    if frac >= 1.0:
+                        lc_acc[frac].append(macro_f1_from_cm(overall.confusion_matrix))
+                        lc_counts[frac] = len(train_lots)
+                        continue
+                    sub = subsample_lots(ordered_train, frac)
+                    _, sub_rep = _make_pipeline(m_cfg, tuned_train_cfg, seed).fit_and_evaluate(
+                        sub, val_lots, test_lots
+                    )
+                    lc_acc[frac].append(macro_f1_from_cm(sub_rep.confusion_matrix))
+                    lc_counts[frac] = len(sub)
+                    print(
+                        f"[Module 3] {mtype:18s} | seed={seed} | train={len(sub):4d} lots "
+                        f"({frac:.0%}) | MacroF1={lc_acc[frac][-1]:.3f}"
+                    )
+
+                # 2) Noise: shared test lots grouped by camera quality across all difficulties
+                for q in noise_acc:
+                    q_lots = [l for (d, qq), ls in test_by_cell.items() if qq == q for l in ls]
+                    if not q_lots:
+                        continue
+                    q_rep = pipe.evaluator.evaluate(pipe.model, pipe.scaler.transform(q_lots), mtype)
+                    for k, v in noise_slice_metrics(q_rep, q_lots, HARMFUL_THRESHOLD).items():
+                        if v is not None:
+                            noise_acc[q][k].append(v)
+                    noise_cm[q] = {"raw": q_rep.confusion_matrix, "norm": q_rep.normalized_cm}
+
+                # 3) Harmful class: pooled over the whole shared test set
+                for k, v in harmful_metrics(overall, test_lots, HARMFUL_THRESHOLD).items():
+                    if v is not None:
+                        harm_acc.setdefault(k, []).append(float(v))
+                pooled_pr = pooled_pr_inputs(overall, test_lots)
+
+            # Same trained model, same shared test set, sliced per (difficulty, camera quality) cell
+            for cell in cell_metrics:
+                rep = pipe.evaluator.evaluate(
+                    pipe.model, pipe.scaler.transform(test_by_cell[cell]), mtype
                 )
-                _, rep = pipe.fit_and_evaluate(train_lots, val_lots, test_lots)
-                last_pipe = pipe
-                last_report = rep
-                recalls.append(rep.harmful_recall)
-                fars.append(rep.false_alarm_rate)
-                f1s.append(rep.harmful_f1)
-                pr_aucs.append(rep.pr_auc)
+                last_cell_reports[cell] = rep
+                cell_metrics[cell]["recall"].append(rep.harmful_recall)
+                cell_metrics[cell]["far"].append(rep.false_alarm_rate)
+                cell_metrics[cell]["f1"].append(rep.harmful_f1)
+                cell_metrics[cell]["pr_auc"].append(rep.pr_auc)
                 if rep.avg_ttd_trays is not None:
-                    ttds.append(rep.avg_ttd_trays)
+                    cell_metrics[cell]["ttd"].append(rep.avg_ttd_trays)
 
+        for (diff_str, qual), m in cell_metrics.items():
             cell_res = SweepCellResult(
                 model_type=mtype,
                 difficulty=diff_str,
                 camera_quality=qual,
-                recall_mean=float(np.mean(recalls)),
-                recall_std=float(np.std(recalls)),
-                far_mean=float(np.mean(fars)),
-                far_std=float(np.std(fars)),
-                f1_mean=float(np.mean(f1s)),
-                pr_auc_mean=float(np.mean(pr_aucs)),
-                avg_ttd_trays=float(np.mean(ttds)) if ttds else None,
+                recall_mean=float(np.mean(m["recall"])),
+                recall_std=float(np.std(m["recall"])),
+                far_mean=float(np.mean(m["far"])),
+                far_std=float(np.std(m["far"])),
+                f1_mean=float(np.mean(m["f1"])),
+                pr_auc_mean=float(np.mean(m["pr_auc"])),
+                avg_ttd_trays=float(np.mean(m["ttd"])) if m["ttd"] else None,
             )
             sweep_results.append(cell_res)
             print(
@@ -722,25 +883,54 @@ def run_decision_engine(
                 f"PR-AUC={cell_res.pr_auc_mean:.3f} TTD={cell_res.avg_ttd_trays}"
             )
 
-            # Capture PR curve, featured report, and inference checkpoint from the representative cell
-            if last_report is not None and qual == rep_qual:
-                y_true = np.concatenate([
-                    (lot.labels == int(DispositionClass.HARMFUL_EXCURSION)).astype(int)
-                    for lot in test_lots
-                ])
-                y_score = np.concatenate([
-                    np.array(last_report.per_lot_scores[lot.lot_id], dtype=np.float32)
-                    for lot in test_lots
-                ])
-                pr_curves[mtype] = (y_true, y_score)
-                model_reports[mtype] = last_report
+        # Capture per-difficulty PR curves and reports from the representative camera-quality cell
+        for diff_str, info in by_difficulty.items():
+            cell = (diff_str, float(rep_qual))
+            cell_report = last_cell_reports.get(cell)
+            if cell_report is None:
+                continue
+            cell_test_lots = test_by_cell[cell]
+            y_true = np.concatenate([
+                (lot.labels == int(DispositionClass.HARMFUL_EXCURSION)).astype(int)
+                for lot in cell_test_lots
+            ])
+            y_score = np.concatenate([
+                np.array(cell_report.per_lot_scores[lot.lot_id], dtype=np.float32)
+                for lot in cell_test_lots
+            ])
+            info["pr_curves"][mtype] = (y_true, y_score)
+            info["model_reports"][mtype] = cell_report
 
-                if mtype == MODELS_TO_RUN[-1] and last_pipe is not None:
-                    featured_report = last_report
-                    exc_lot = next((l for l in test_lots if l.excursion_start_idx is not None), test_lots[0])
-                    featured_lot_id = exc_lot.lot_id
-                    featured_excursion_start = exc_lot.excursion_start_idx
-                    save_model_checkpoint(last_pipe, CHECKPOINT_PATH)
+        # Legacy single-cell keys (last difficulty) for older consumers of the cache
+        feat_info = by_difficulty.get(feat_cell_key[0])
+        if feat_info is not None and mtype in feat_info["model_reports"]:
+            pr_curves[mtype] = feat_info["pr_curves"][mtype]
+            model_reports[mtype] = feat_info["model_reports"][mtype]
+            if mtype == MODELS_TO_RUN[-1]:
+                featured_report = feat_info["model_reports"][mtype]
+                featured_lot_id = feat_info["lot_id"]
+                featured_excursion_start = feat_info["excursion_start"]
+
+        # Aggregate robustness results over seeds
+        if RUN_ROBUSTNESS_STUDIES:
+            robustness["learning_curve"][mtype] = [
+                (f, lc_counts[f], float(np.mean(v)), float(np.std(v)))
+                for f, v in sorted(lc_acc.items()) if v
+            ]
+            robustness["noise"][mtype] = {
+                q: {
+                    **{k: float(np.mean(v)) for k, v in m.items() if v},
+                    "cm_raw": noise_cm[q]["raw"],
+                    "cm_norm": noise_cm[q]["norm"],
+                }
+                for q, m in noise_acc.items() if q in noise_cm
+            }
+            robustness["harmful"][mtype] = {k: float(np.mean(v)) for k, v in harm_acc.items()}
+            if pooled_pr is not None:
+                robustness["pooled_pr"][mtype] = pooled_pr
+
+        if mtype == MODELS_TO_RUN[-1] and last_pipe is not None:
+            save_model_checkpoint(last_pipe, CHECKPOINT_PATH)
 
     eval_payload = {
         "sweep_results": sweep_results,
@@ -749,7 +939,10 @@ def run_decision_engine(
         "model_reports": model_reports,
         "featured_lot_id": featured_lot_id,
         "featured_excursion_start": featured_excursion_start,
-        "plot_difficulty": DIFFICULTIES[0].value,
+        "plot_difficulty": feat_cell_key[0],
+        "by_difficulty": by_difficulty,
+        "robustness": robustness if RUN_ROBUSTNESS_STUDIES else None,
+        "threshold": HARMFUL_THRESHOLD,
     }
     with open(EVAL_CACHE_PATH, "wb") as f:
         pickle.dump(eval_payload, f)
@@ -778,25 +971,51 @@ def run_reporting(eval_payload: Optional[Dict] = None) -> None:
             "run Module 3 with at least one valid model and lot cell first."
         )
 
-    # Older caches only hold the featured model's report
-    model_reports = eval_payload.get("model_reports") or {rep.model_type: rep}
+    # Older caches only hold a single (featured) difficulty
+    by_difficulty = eval_payload.get("by_difficulty") or {
+        eval_payload["plot_difficulty"]: {
+            "model_reports": eval_payload.get("model_reports") or {rep.model_type: rep},
+            "pr_curves": eval_payload["pr_curves"],
+            "lot_id": lot_id,
+            "excursion_start": eval_payload["featured_excursion_start"],
+        }
+    }
 
     reporter = ReportingPipeline(REPORTS_DIR)
-    bundle = reporter.generate_full_report(
-        model_name=list(model_reports),
-        raw_cm={m: r.confusion_matrix for m, r in model_reports.items()},
-        norm_cm={m: r.normalized_cm for m, r in model_reports.items()},
-        sample_lot_id=lot_id,
-        sample_lot_scores={m: r.per_lot_scores[lot_id] for m, r in model_reports.items()},
-        sample_excursion_start=eval_payload["featured_excursion_start"],
-        threshold=rep.threshold,
-        pr_curves=eval_payload["pr_curves"],
-        sweep_results=eval_payload["sweep_results"],
-        sweep_plot_difficulty=eval_payload["plot_difficulty"],
-    )
-    print(f"\n[Module 4] Generated report bundle in {bundle.output_dir}:")
-    for k, path in bundle.saved_files.items():
-        print(f"  {k:20s} -> {path.name}")
+    for diff_str, info in by_difficulty.items():
+        model_reports = info["model_reports"]
+        if not model_reports:
+            continue
+        diff_lot_id = info["lot_id"]
+        any_report = next(iter(model_reports.values()))
+        bundle = reporter.generate_full_report(
+            model_name=list(model_reports),
+            raw_cm={m: r.confusion_matrix for m, r in model_reports.items()},
+            norm_cm={m: r.normalized_cm for m, r in model_reports.items()},
+            sample_lot_id=diff_lot_id,
+            sample_lot_scores={m: r.per_lot_scores[diff_lot_id] for m, r in model_reports.items()},
+            sample_excursion_start=info["excursion_start"],
+            threshold=any_report.threshold,
+            pr_curves=info["pr_curves"],
+            sweep_results=eval_payload["sweep_results"],
+            sweep_plot_difficulty=diff_str,
+            label=diff_str,
+        )
+        print(f"\n[Module 4] Generated {diff_str} report bundle in {bundle.output_dir}:")
+        for k, path in bundle.saved_files.items():
+            print(f"  {k:32s} -> {path.name}")
+
+    robustness = eval_payload.get("robustness")
+    if robustness:
+        # Older caches have no compact_fm tags; the harmful-FM bars then show recall for all causes only
+        bundle = reporter.generate_robustness_report(
+            robustness, example_camera_quality=CAMERA_QUALITIES[len(CAMERA_QUALITIES) // 2]
+        )
+        print(f"\n[Module 4] Generated robustness report bundle in {bundle.output_dir}:")
+        for k, path in bundle.saved_files.items():
+            print(f"  {k:32s} -> {path.name}")
+    else:
+        print("\n[Module 4] No robustness results in this cache; re-run Module 3 to generate them.")
 
 
 # ==============================================================================

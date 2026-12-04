@@ -24,7 +24,8 @@ class RegistrationResult:
     macro_warpage_px: Tuple[Tuple[float, float], ...]
     mean_warpage_mag: float
     reg_confidence: float = 1.0
-
+    # Outgoing scan after dense (non-rigid) alignment to the incoming scan; used for differencing only
+    outgoing_refined: Optional[np.ndarray] = None
 
 @dataclass
 class ItemizedDefect:

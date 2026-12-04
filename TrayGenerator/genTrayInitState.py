@@ -91,6 +91,9 @@ class Stage1StateGenerator:
             allow_missing=False,
             defect_rate=incoming_defect_rate,
         )
+        # Drawn after defects so existing seeded tray layouts are unchanged
+        tray.media_seed = int(rng.integers(0, 2**31 - 1))
+        tray.warp_seed = int(rng.integers(0, 2**31 - 1))
         return tray
 
     def apply_black_box(

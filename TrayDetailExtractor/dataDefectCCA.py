@@ -13,11 +13,16 @@ class Stage3Segmenter:
         self.min_blob_area = min_blob_area
         self.specular_shaving_thresh = specular_shaving_thresh
 
+    # Thin, elongated blobs are placement/edge artifacts, not surface defects
+    SLIVER_MAX_WIDTH_PX = 6
+    SLIVER_MIN_ASPECT = 3.0
+
     def run(
         self,
         anomaly_map: np.ndarray,
         src_img: np.ndarray,
         sigma_thresh: float,
+        reject_slivers: bool = False,
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         nonzero = anomaly_map[anomaly_map > 0]
         if nonzero.size == 0:
@@ -37,6 +42,12 @@ class Stage3Segmenter:
         keep_mask = np.zeros_like(binary)
         for lbl in range(1, num_labels):
             area = int(stats[lbl, cv2.CC_STAT_AREA])
+            if reject_slivers:
+                bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+                bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+                short, long = min(bw, bh), max(bw, bh)
+                if short <= self.SLIVER_MAX_WIDTH_PX and long >= self.SLIVER_MIN_ASPECT * max(1, short):
+                    continue
             if area >= self.min_blob_area:
                 keep_mask[labels == lbl] = 1
             elif area >= 2 and float(np.max(src_img[labels == lbl])) >= self.specular_shaving_thresh:

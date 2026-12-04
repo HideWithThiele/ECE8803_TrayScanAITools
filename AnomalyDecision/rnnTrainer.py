@@ -103,6 +103,11 @@ class Stage3Trainer:
         counts = np.bincount(all_y, minlength=self.model_cfg.num_classes).astype(np.float32)
         counts = np.where(counts == 0, 1.0, counts)
         weights = counts.sum() / (self.model_cfg.num_classes * counts)
+
+        harmful_boost = getattr(self.train_cfg, "harmful_class_boost", 1.0)
+        if len(weights) > 3:
+            weights[3] *= harmful_boost
+
         return torch.tensor(weights, dtype=torch.float32)
 
     @staticmethod

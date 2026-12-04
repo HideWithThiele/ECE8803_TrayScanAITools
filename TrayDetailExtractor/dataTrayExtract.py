@@ -12,6 +12,9 @@ from TrayGenerator.schemas import TrayLimits
 class Stage1Registrar:
     """Locates the 4 corner fiducials, warps trays to canonical coordinates, and logs macro warpage."""
 
+    DENSE_SCALE = 0.25
+    DENSE_PRE_BLUR_SIGMA = 4.0
+    DENSE_FLOW_SMOOTH_SIGMA = 6.0  # In downscaled pixels (24 px at full resolution)
     def __init__(self, limits: TrayLimits) -> None:
         self.limits = limits
         self._fid_templates = self._build_fiducial_templates()
@@ -48,6 +51,32 @@ class Stage1Registrar:
             macro_warpage_px=warpage,
             mean_warpage_mag=mean_mag,
             reg_confidence=min(inc_conf, out_conf),
+            outgoing_refined=self.dense_align(inc_aligned, out_aligned),
+        )
+
+    def dense_align(self, ref: np.ndarray, mov: np.ndarray) -> np.ndarray:
+        """
+        Non-rigid refinement of `mov` onto `ref` using a heavily smoothed optical-flow field.
+        Flow runs on a low-resolution, bump-texture-suppressed copy so only tray-scale warpage is
+        corrected; single-die shifts and small defects are too local to be absorbed.
+        """
+        h, w = ref.shape[:2]
+        scale = self.DENSE_SCALE
+
+        def prep(img: np.ndarray) -> np.ndarray:
+            f = cv2.GaussianBlur(img.astype(np.float32), (0, 0), self.DENSE_PRE_BLUR_SIGMA)
+            f = cv2.resize(f, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            f = f - cv2.GaussianBlur(f, (0, 0), 15.0)
+            return cv2.normalize(f, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+
+        flow = cv2.calcOpticalFlowFarneback(prep(ref), prep(mov), None, 0.5, 4, 25, 3, 5, 1.1, 0)
+        flow = cv2.GaussianBlur(flow, (0, 0), self.DENSE_FLOW_SMOOTH_SIGMA)
+        flow = cv2.resize(flow, (w, h), interpolation=cv2.INTER_LINEAR) / scale
+
+        grid_x, grid_y = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+        return cv2.remap(
+            mov, grid_x + flow[..., 0], grid_y + flow[..., 1],
+            cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE,
         )
 
     def _nominal_fiducial_centers(self) -> Tuple[Tuple[float, float], ...]:

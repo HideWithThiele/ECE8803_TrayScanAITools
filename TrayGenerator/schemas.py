@@ -82,6 +82,9 @@ class CameraDegradationConfig:
     topography_wave_amp: float = 0.20
     dof_blur_sigma: float = 1.2
 
+    # Fraction of warpage_px that is re-drawn per scan; the rest is the tray's own (shared) warp
+    scan_warp_jitter: float = 0.10
+
     @classmethod
     def from_quality(cls, quality: float) -> "CameraDegradationConfig":
         q = max(0.0, min(1.0, quality))
@@ -162,6 +165,10 @@ class TrayState:
     fiducial_warpage_px: Tuple[Tuple[float, float], ...] = (
         (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)
     )
+    # Shared by incoming/outgoing so both scans render the same physical media topography
+    media_seed: Optional[int] = None
+    # Shared by incoming/outgoing so both scans see the same low-frequency tray warpage
+    warp_seed: Optional[int] = None
 
     def nominal_site_center(self, row: int, col: int) -> Tuple[float, float]:
         lim = self.limits

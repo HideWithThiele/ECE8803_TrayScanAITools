@@ -68,6 +68,7 @@ class TrainConfig:
     grad_clip: float = 1.0
     seed: int = 42
     device: str = "auto"             # "auto", "cuda", or "cpu"
+    harmful_class_boost: float = 1.5
 
 
 @dataclass
@@ -77,6 +78,8 @@ class LotRecord:
     features: np.ndarray             # Shape: (T, len(FEATURE_NAMES)), float32
     labels: np.ndarray               # Shape: (T,), int64 (DispositionClass values)
     excursion_start_idx: Optional[int] = None  # First tray where harmful excursion begins
+    # Ground truth: True where the tray is harmful solely because of compact (low aspect ratio) foreign material
+    compact_fm: Optional[np.ndarray] = None    # Shape: (T,), bool
 
 
 @dataclass

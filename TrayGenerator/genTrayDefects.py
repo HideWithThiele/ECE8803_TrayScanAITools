@@ -17,7 +17,7 @@ class Stage3CameraDegrader:
         rng: np.random.Generator,
     ) -> np.ndarray:
         img = self._apply_fiducial_macro_warpage(canvas, tray)
-        img = self._apply_camera_dsp(img, deg, rng)
+        img = self._apply_camera_dsp(img, tray, deg, rng)
         return np.clip(img, 0, 255).astype(np.uint8)
 
     def _apply_fiducial_macro_warpage(
@@ -62,15 +62,25 @@ class Stage3CameraDegrader:
     def _apply_camera_dsp(
         self,
         img: np.ndarray,
+        tray: TrayState,
         deg: CameraDegradationConfig,
         rng: np.random.Generator,
     ) -> np.ndarray:
         h, w = img.shape[:2]
 
-        # 1. Low-frequency X-Y tray warpage
+        # 1. Low-frequency X-Y tray warpage: a shared per-tray field plus a small per-scan perturbation
         if deg.warpage_px > 0:
-            dx_low = rng.uniform(-deg.warpage_px, deg.warpage_px, (12, 6)).astype(np.float32)
-            dy_low = rng.uniform(-deg.warpage_px, deg.warpage_px, (12, 6)).astype(np.float32)
+            amp = deg.warpage_px
+            if tray.warp_seed is not None:
+                tray_rng = np.random.default_rng(tray.warp_seed)
+                jit = amp * deg.scan_warp_jitter
+                dx_low = tray_rng.uniform(-amp, amp, (12, 6)) + rng.uniform(-jit, jit, (12, 6))
+                dy_low = tray_rng.uniform(-amp, amp, (12, 6)) + rng.uniform(-jit, jit, (12, 6))
+            else:
+                dx_low = rng.uniform(-amp, amp, (12, 6))
+                dy_low = rng.uniform(-amp, amp, (12, 6))
+            dx_low = dx_low.astype(np.float32)
+            dy_low = dy_low.astype(np.float32)
             dx = cv2.resize(dx_low, (w, h), interpolation=cv2.INTER_CUBIC)
             dy = cv2.resize(dy_low, (w, h), interpolation=cv2.INTER_CUBIC)
             map_x, map_y = np.meshgrid(

@@ -72,8 +72,14 @@ class DefectSeparationEngine:
 
         # Stage 2: Candidate maps & site-level telemetry
         bump_contrast = self.stage2.estimate_media_bump_contrast(reg.outgoing_aligned)
+        inc_golden_aligned = (
+            self.stage1.dense_align(gold_gray, reg.incoming_aligned) if gold_gray is not None else None
+        )
         diff_map, signed_diff_map, incoming_map, _, _ = self.stage2.run(
-            reg.incoming_aligned, reg.outgoing_aligned, gold_gray
+            reg.incoming_aligned,
+            reg.outgoing_refined if reg.outgoing_refined is not None else reg.outgoing_aligned,
+            gold_gray,
+            inc_golden_aligned,
         )
         missing_sites, shifted_sites = self.stage2.check_die_sites(
             reg.incoming_aligned, reg.outgoing_aligned
@@ -88,7 +94,7 @@ class DefectSeparationEngine:
             clean_diff_map, reg.outgoing_aligned, self.diff_sigma_thresh
         )
         inc_seg = (
-            self.stage3.run(incoming_map, reg.incoming_aligned, self.incoming_sigma_thresh)
+            self.stage3.run(incoming_map, reg.incoming_aligned, self.incoming_sigma_thresh, reject_slivers=True)
             if incoming_map is not None
             else None
         )

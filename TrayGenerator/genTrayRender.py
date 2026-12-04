@@ -35,8 +35,10 @@ class Stage2TrayRenderer:
         # 2. Inner white tacky media from hidden Z(x, y) topography
         x0, y0 = lim.frame_x_px, lim.frame_y_px
         x1, y1 = lim.img_width - lim.frame_x_px, lim.img_height - lim.frame_y_px
+        # Media topography comes from the tray's own seed (shared by incoming/outgoing); camera noise stays per-scan
+        media_rng = np.random.default_rng(tray.media_seed) if tray.media_seed is not None else rng
         canvas[y0:y1, x0:x1] = self._render_bump_media(
-            y1 - y0, x1 - x0, deg, rng, tray.media_age
+            y1 - y0, x1 - x0, deg, media_rng, tray.media_age
         )
         cv2.rectangle(canvas, (x0, y0), (x1, y1), 70.0, 2)
 
